@@ -304,15 +304,115 @@
         height: 100%;
         object-fit: cover;
         opacity: 0;
-        transition: opacity 180ms ease;
+        filter: blur(12px);
+        transform: scale(1.04);
+        transition:
+          opacity 600ms ease,
+          filter 600ms ease,
+          transform 600ms ease;
       }
 
       .recording-frame.has-media .recording-img {
         opacity: 1;
+        filter: blur(0);
+        transform: scale(1);
       }
 
-      .recording-frame.has-media .recording-fallback {
+      .recording-frame.has-media .recording-fallback,
+      .recording-frame.has-media .loading-skeleton,
+      .recording-frame.has-media .loading-overlay {
         opacity: 0;
+        pointer-events: none;
+      }
+
+      .recording-frame.is-loading .recording-fallback {
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      .recording-frame.has-failed .loading-skeleton,
+      .recording-frame.has-failed .loading-overlay {
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      .recording-frame.has-failed .recording-fallback {
+        opacity: 1;
+      }
+
+      /* --- Loading skeleton shimmer --- */
+
+      .loading-skeleton {
+        position: absolute;
+        inset: 0;
+        z-index: 2;
+        overflow: hidden;
+        transition: opacity 300ms ease;
+      }
+
+      .loading-shimmer {
+        position: absolute;
+        inset: 0;
+        background:
+          linear-gradient(
+            90deg,
+            transparent 0%,
+            rgba(255, 255, 255, 0.06) 40%,
+            rgba(255, 255, 255, 0.12) 50%,
+            rgba(255, 255, 255, 0.06) 60%,
+            transparent 100%
+          );
+        background-size: 200% 100%;
+        animation: shimmer 1.8s ease-in-out infinite;
+      }
+
+      @keyframes shimmer {
+        0% {
+          background-position: 200% 0;
+        }
+        100% {
+          background-position: -200% 0;
+        }
+      }
+
+      /* --- Loading overlay --- */
+
+      .loading-overlay {
+        position: absolute;
+        inset: 0;
+        z-index: 3;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        transition: opacity 300ms ease;
+      }
+
+      .loading-spinner {
+        width: 36px;
+        height: 36px;
+        color: rgba(255, 255, 255, 0.75);
+        animation: spin 1s linear infinite;
+      }
+
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      .loading-text {
+        color: rgba(255, 255, 255, 0.72);
+        font-size: 14px;
+        font-weight: 700;
+      }
+
+      .loading-progress {
+        color: rgba(241, 197, 101, 0.85);
+        font-size: 13px;
+        font-weight: 900;
+        font-variant-numeric: tabular-nums;
       }
 
       .recording-fallback {
@@ -1297,13 +1397,21 @@
             (model) => `
             <article class="app-card">
               <a class="recording-link" href="${model.path}" aria-label="查看 ${model.name} 的录屏和结果">
-                <div class="recording-frame">
+                <div class="recording-frame is-loading" data-recording="${model.recording}">
+                  <div class="loading-skeleton" aria-hidden="true">
+                    <div class="loading-shimmer"></div>
+                  </div>
+                  <div class="loading-overlay" aria-hidden="true">
+                    <svg class="loading-spinner" viewBox="0 0 40 40">
+                      <circle cx="20" cy="20" r="16" fill="none" stroke="currentColor" stroke-width="3" stroke-dasharray="80" stroke-dashoffset="60" stroke-linecap="round"/>
+                    </svg>
+                    <span class="loading-text">正在加载 ${model.name} 录屏…</span>
+                    <span class="loading-progress">0%</span>
+                  </div>
                   <img
                     class="recording-img"
-                    src="${model.recording}"
                     width="960"
                     height="600"
-                    loading="lazy"
                     alt="${model.name} 前端结果录屏"
                   />
                   <div class="recording-fallback" aria-hidden="true">
@@ -1313,7 +1421,7 @@
                         <path d="m46 28 9-5v18l-9-5V28Z" stroke="currentColor" stroke-width="4" stroke-linejoin="round" />
                         <path d="M26 50h12" stroke="currentColor" stroke-width="4" stroke-linecap="round" />
                       </svg>
-                      <span>录屏待放置</span>
+                      <span>录屏加载失败</span>
                       <code translate="no">${model.recording}</code>
                     </div>
                   </div>
@@ -1335,15 +1443,100 @@
           )
           .join("");
 
-        modelGrid.querySelectorAll(".recording-img").forEach((image) => {
-          const frame = image.closest(".recording-frame");
-          image.addEventListener("load", () => {
-            frame.classList.add("has-media");
-          });
-          image.addEventListener("error", () => {
-            frame.classList.remove("has-media");
-          });
-        });
+        initGifLoading();
+      }
+
+      let activeLoads = 0;
+      const MAX_CONCURRENT = 2;
+      const loadQueue = [];
+
+      function initGifLoading() {
+        const frames = modelGrid.querySelectorAll(".recording-frame.is-loading");
+
+        if ("IntersectionObserver" in window) {
+          const observer = new IntersectionObserver(
+            (entries) => {
+              entries.forEach((entry) => {
+                if (entry.isIntersecting) {
+                  const frame = entry.target;
+                  observer.unobserve(frame);
+                  enqueueGifLoad(frame);
+                }
+              });
+            },
+            { rootMargin: "200px 0px" },
+          );
+          frames.forEach((frame) => observer.observe(frame));
+        } else {
+          frames.forEach((frame) => enqueueGifLoad(frame));
+        }
+      }
+
+      function enqueueGifLoad(frame) {
+        if (activeLoads < MAX_CONCURRENT) {
+          loadGif(frame);
+        } else {
+          loadQueue.push(frame);
+        }
+      }
+
+      function processQueue() {
+        while (loadQueue.length > 0 && activeLoads < MAX_CONCURRENT) {
+          loadGif(loadQueue.shift());
+        }
+      }
+
+      function loadGif(frame) {
+        activeLoads++;
+        const url = frame.dataset.recording;
+        const img = frame.querySelector(".recording-img");
+        const progressEl = frame.querySelector(".loading-progress");
+        const xhr = new XMLHttpRequest();
+
+        xhr.open("GET", url, true);
+        xhr.responseType = "blob";
+
+        xhr.onprogress = (e) => {
+          if (e.lengthComputable) {
+            const pct = Math.round((e.loaded / e.total) * 100);
+            progressEl.textContent = pct + "%";
+          }
+        };
+
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            const blobUrl = URL.createObjectURL(xhr.response);
+            img.onload = () => {
+              frame.classList.remove("is-loading");
+              frame.classList.add("has-media");
+              URL.revokeObjectURL(blobUrl);
+              activeLoads--;
+              processQueue();
+            };
+            img.onerror = () => {
+              frame.classList.remove("is-loading");
+              frame.classList.add("has-failed");
+              URL.revokeObjectURL(blobUrl);
+              activeLoads--;
+              processQueue();
+            };
+            img.src = blobUrl;
+          } else {
+            frame.classList.remove("is-loading");
+            frame.classList.add("has-failed");
+            activeLoads--;
+            processQueue();
+          }
+        };
+
+        xhr.onerror = () => {
+          frame.classList.remove("is-loading");
+          frame.classList.add("has-failed");
+          activeLoads--;
+          processQueue();
+        };
+
+        xhr.send();
       }
 
       async function loadPrompt() {
